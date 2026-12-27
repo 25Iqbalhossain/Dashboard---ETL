@@ -1,0 +1,442 @@
+"""Read-only database and CSV services shared by the REST API."""
+from __future__ import annotations
+
+import datetime as dt
+import math
+import os
+import uuid
+from collections.abc import Iterator
+from functools import lru_cache
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from dotenv import load_dotenv
+from sqlalchemy import create_engine, text
+
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+
+# All database objects and columns live in this settings section.
+SALES_TABLE = "public.sales_transaction_events"
+STORE_TABLE = "vrm.dim_store"
+STOCK_TABLE = "public.store_boh_inventory"
+OSA_TABLE = "vrm.agg_store_sku_daily"
+COL_STORE_ID = "store_id"
+COL_DATE = "sales_date"
+COL_DEPARTMENT = "category_name"
+COL_PRODUCT = "sku"
+COL_QTY = "total_qty_sold"
+COL_AMOUNT = "total_revenue"
+COL_STORE_NAME = "store_name"
+COL_OSA_ACTUAL = "actual_units"
+COL_OSA_EXPECTED = "expected_units"
+COL_OSA_LOST = "lost_units"
+COL_OSA_EVALUATED_HOURS = "evaluated_hours"
+EXPLORER_TABLES = {
+    "Sales transactions": SALES_TABLE,
+    "Stock": STOCK_TABLE,
+    "Product profile": "public.product_profile",
+    "Product location": "public.product_location_profile",
+    "Vendors": "public.vendor_master",
+    "Stores": STORE_TABLE,
+    "Departments": "public.department_master",
+    "Districts": "public.district_master",
+    "Regions": "public.region_master",
+    "Daily sales summary": OSA_TABLE,
+    "Sync checkpoints": "public.etl_checkpoint",
+}
+EXCLUDED_TABLES = {"public.user", "public.users", "public.customer", "public.customers",
+                   "public.user_profile", "public.personal_data"}
+CSV_COLUMNS = ["Sales Date", "Department", "Products Sold (Unique)",
+               "Total Qty Sold", "Total Sales Amount"]
+SALES_SUMMARY_COLUMNS = ["sale_date", "department", "products", "qty", "amount"]
+OSA_COLUMNS = ["osa_date", "actual_units", "expected_units", "lost_units", "evaluated_hours"]
+QUERY_TIMEOUT_MS = 60_000
+RUNTIME_QUERY_DAYS = 31
+
+
+@lru_cache(maxsize=1)
+def get_engine():
+    url = os.getenv("DATABASE_URL")
+    if not url:
+        raise RuntimeError("DATABASE_URL is not set. Copy .env.example to .env and fill it in.")
+    return create_engine(url, pool_pre_ping=True, pool_size=3, max_overflow=0,
+                         connect_args={"connect_timeout": 10,
+                                       "options": f"-c default_transaction_read_only=on -c statement_timeout={QUERY_TIMEOUT_MS}"})
+
+
+def run_query(sql: str, params: dict[str, Any] | None = None) -> pd.DataFrame:
+    if not sql.lstrip().upper().startswith("SELECT"):
+        raise RuntimeError("Only SELECT statements are allowed by the read-only data service.")
+    with get_engine().connect() as conn:
+        return pd.read_sql(text(sql), conn, params=params or {})
+
+
+def date_chunks(start: dt.date, end: dt.date, chunk_days: int = 7) -> Iterator[tuple[dt.date, dt.date]]:
+    """Yield inclusive date windows for bounded database reads."""
+    cursor = start
+    while cursor <= end:
+        chunk_end = min(end, cursor + dt.timedelta(days=chunk_days - 1))
+        yield cursor, chunk_end
+        cursor = chunk_end + dt.timedelta(days=1)
+
+
+def query_windows(start: dt.date, end: dt.date) -> Iterator[tuple[dt.date, dt.date]]:
+    """Use one indexed read for normal dashboard ranges and chunk long reads."""
+    if (end - start).days + 1 <= RUNTIME_QUERY_DAYS:
+        yield start, end
+        return
+    yield from date_chunks(start, end)
+
+
+def store_filter(store_id: int | None) -> tuple[str, dict[str, Any]]:
+    if store_id is None:
+        return "", {}
+    return " AND store_id=:store_id", {"store_id": store_id}
+
+
+def concat_frames(frames: list[pd.DataFrame], columns: list[str]) -> pd.DataFrame:
+    if not frames:
+        return pd.DataFrame(columns=columns)
+    return pd.concat(frames, ignore_index=True)
+
+
+def safe_table(table: str) -> str:
+    if table not in EXPLORER_TABLES.values() or table.lower() in EXCLUDED_TABLES:
+        raise ValueError("Table is not available.")
+    schema, name = table.split(".", 1)
+    return f'"{schema}"."{name}"'
+
+
+def parse_date(value: str) -> dt.date:
+    try:
+        return dt.date.fromisoformat(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid date: {value}") from exc
+
+
+def clean_records(df: pd.DataFrame) -> list[dict[str, Any]]:
+    if df.empty:
+        return []
+    out = df.copy()
+    for col in out.columns:
+        if pd.api.types.is_datetime64_any_dtype(out[col]):
+            out[col] = out[col].dt.strftime("%Y-%m-%d")
+    out = out.astype(object)
+
+    def json_value(value: Any) -> Any:
+        if value is None or pd.isna(value):
+            return None
+        if isinstance(value, (float, int)) and not math.isfinite(value):
+            return None
+        if isinstance(value, (dt.date, dt.datetime)):
+            return value.isoformat()
+        if hasattr(value, "item"):
+            return value.item()
+        return value
+
+    return [
+        {column: json_value(value) for column, value in row.items()}
+        for row in out.to_dict(orient="records")
+    ]
+
+
+def parse_csv(content: bytes) -> pd.DataFrame:
+    raw = pd.read_csv(BytesIO(content), dtype=str, encoding="utf-8-sig")
+    raw.columns = [c.strip() for c in raw.columns]
+    missing = [c for c in CSV_COLUMNS if c not in raw.columns]
+    if missing:
+        raise ValueError("Missing columns: " + ", ".join(missing))
+    out = pd.DataFrame(
+        {
+            "sale_date": pd.to_datetime(
+                raw[CSV_COLUMNS[0]].str.strip(),
+                format="%m/%d/%Y",
+                errors="coerce",
+            ),
+            "department": raw[CSV_COLUMNS[1]].fillna("UNKNOWN").str.strip(),
+        }
+    )
+    for col, source in zip(("products", "qty", "amount"), CSV_COLUMNS[2:]):
+        out[col] = pd.to_numeric(raw[source].str.replace(",", "", regex=False), errors="coerce")
+    if out.isna().any(axis=None):
+        raise ValueError("CSV contains invalid dates or numeric values.")
+    out["sale_date"] = out.sale_date.dt.date
+    return out.groupby(
+        ["sale_date", "department"], as_index=False
+    )[["products", "qty", "amount"]].sum()
+
+
+CSV_UPLOADS: dict[str, pd.DataFrame] = {}
+
+
+def save_csv(content: bytes) -> tuple[str, pd.DataFrame]:
+    data = parse_csv(content)
+    token = uuid.uuid4().hex
+    CSV_UPLOADS[token] = data
+    return token, data
+
+
+def get_csv(token: str) -> pd.DataFrame:
+    try:
+        return CSV_UPLOADS[token]
+    except KeyError as exc:
+        raise ValueError("CSV upload has expired or does not exist.") from exc
+
+
+@lru_cache(maxsize=256)
+def load_stores() -> pd.DataFrame:
+    return run_query(f"SELECT store_id, store_name FROM {safe_table(STORE_TABLE)} ORDER BY store_id")
+
+
+@lru_cache(maxsize=256)
+def latest_date(store_id: int | None) -> dt.date | None:
+    clause, params = store_filter(store_id)
+    df = run_query(
+        f"SELECT MAX(sales_date) AS d FROM {safe_table(SALES_TABLE)} WHERE 1=1{clause}",
+        params,
+    )
+    value = df.d.iloc[0]
+    return None if pd.isna(value) else pd.Timestamp(value).date()
+
+
+@lru_cache(maxsize=512)
+def _sales_chunk(store_id: int | None, start_iso: str, end_iso: str) -> pd.DataFrame:
+    start, end = parse_date(start_iso), parse_date(end_iso)
+    clause, store_params = store_filter(store_id)
+    params = {"start": start, "end_excl": end + dt.timedelta(days=1), **store_params}
+    df = run_query(
+        f"""SELECT sales_date::date AS sale_date,
+        COALESCE(category_name, 'UNKNOWN') AS department,
+        COUNT(DISTINCT sku) AS products,
+        COALESCE(SUM(total_qty_sold), 0) AS qty,
+        COALESCE(SUM(total_revenue), 0) AS amount
+        FROM {safe_table(SALES_TABLE)}
+        WHERE sales_date >= :start AND sales_date < :end_excl{clause}
+        GROUP BY 1, 2""",
+        params,
+    )
+    df["sale_date"] = pd.to_datetime(df["sale_date"]).dt.date
+    for col in ("products", "qty", "amount"):
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+    return df
+
+
+def load_sales(store_id: int | None, start: dt.date, end: dt.date) -> pd.DataFrame:
+    chunks = [
+        _sales_chunk(store_id, chunk_start.isoformat(), chunk_end.isoformat())
+        for chunk_start, chunk_end in query_windows(start, end)
+    ]
+    return concat_frames(chunks, SALES_SUMMARY_COLUMNS).sort_values(
+        ["sale_date", "amount"], ascending=[True, False]
+    )
+
+
+def store_totals(start: dt.date, end: dt.date) -> pd.DataFrame:
+    chunks = [
+        run_query(
+            f"""SELECT store_id, MAX(store_name) AS store_name,
+                SUM(total_revenue) AS amount, SUM(total_qty_sold) AS qty
+                FROM {safe_table(SALES_TABLE)}
+                WHERE sales_date >= :start AND sales_date < :end_excl
+                GROUP BY store_id""",
+            {"start": chunk_start, "end_excl": chunk_end + dt.timedelta(days=1)},
+        )
+        for chunk_start, chunk_end in query_windows(start, end)
+    ]
+    out = concat_frames(chunks, ["store_id", "store_name", "amount", "qty"])
+    return (
+        out.groupby(["store_id", "store_name"], as_index=False)[["amount", "qty"]]
+        .sum()
+        .sort_values("amount", ascending=False)
+    )
+
+
+@lru_cache(maxsize=512)
+def _osa_chunk(store_id: int | None, start_iso: str, end_iso: str) -> pd.DataFrame:
+    start, end = parse_date(start_iso), parse_date(end_iso)
+    clause, store_params = store_filter(store_id)
+    params = {"start": start, "end_excl": end + dt.timedelta(days=1), **store_params}
+    return run_query(
+        f"""SELECT sales_date::date AS osa_date,
+        SUM(actual_units) AS actual_units, SUM(expected_units) AS expected_units,
+        SUM(lost_units) AS lost_units, SUM(evaluated_hours) AS evaluated_hours
+        FROM {safe_table(OSA_TABLE)}
+        WHERE sales_date >= :start AND sales_date < :end_excl{clause}
+        GROUP BY sales_date::date""",
+        params,
+    )
+
+
+def osa_data(store_id: int | None, start: dt.date, end: dt.date) -> pd.DataFrame:
+    chunks = [
+        _osa_chunk(store_id, chunk_start.isoformat(), chunk_end.isoformat())
+        for chunk_start, chunk_end in query_windows(start, end)
+    ]
+    return concat_frames(chunks, OSA_COLUMNS).sort_values("osa_date")
+
+
+def clear_caches() -> None:
+    load_stores.cache_clear()
+    latest_date.cache_clear()
+    _sales_chunk.cache_clear()
+    _osa_chunk.cache_clear()
+
+
+def available_tables() -> list[dict[str, str]]:
+    catalog = run_query("SELECT schemaname, tablename FROM pg_catalog.pg_tables WHERE schemaname IN ('public','vrm')")
+    present = {f"{row.schemaname}.{row.tablename}" for row in catalog.itertuples()}
+    return [
+        {"label": label, "table": table}
+        for label, table in EXPLORER_TABLES.items()
+        if table in present and table.lower() not in EXCLUDED_TABLES
+    ]
+
+
+def columns_for(table: str) -> pd.DataFrame:
+    schema, name = table.split(".", 1)
+    return run_query("""SELECT column_name, data_type
+        FROM information_schema.columns
+        WHERE table_schema=:schema AND table_name=:name
+        ORDER BY ordinal_position""", {"schema": schema, "name": name})
+
+
+def explorer_query(table: str, columns: list[str], date_col: str | None,
+                   start: dt.date | None, end: dt.date | None,
+                   stores: list[int], category: str, brand: str, search: str,
+                   limit: int) -> tuple[int, pd.DataFrame]:
+    table_sql = safe_table(table)
+    metadata = columns_for(table)
+    allowed = set(metadata.column_name.tolist())
+    if not columns:
+        columns = metadata.column_name.tolist()[:8]
+    if any(col not in allowed for col in columns):
+        raise ValueError("One or more selected columns are not available.")
+    if date_col and date_col not in allowed:
+        raise ValueError("Invalid date column.")
+    filters: list[str] = []
+    params: dict[str, Any] = {}
+    if date_col and start and end:
+        filters.extend([f'"{date_col}" >= :dstart', f'"{date_col}" < :dend'])
+        params.update(dstart=start, dend=end + dt.timedelta(days=1))
+    if stores and "store_id" in allowed:
+        placeholders = []
+        for i, value in enumerate(stores):
+            key = f"store_{i}"
+            placeholders.append(f":{key}")
+            params[key] = value
+        filters.append('"store_id" IN (' + ','.join(placeholders) + ')')
+    category_col = next((c for c in ("category_name", "category", "department") if c in allowed), None)
+    if category and category_col:
+        filters.append(f'"{category_col}" ILIKE :category')
+        params["category"] = f"%{category}%"
+    if brand and "brand" in allowed:
+        filters.append('"brand" ILIKE :brand')
+        params["brand"] = f"%{brand}%"
+    if search:
+        searchable = [c for c in ("sku", "product_name", "store_name", "brand", "name") if c in allowed]
+        if searchable:
+            filters.append("(" + " OR ".join(f'CAST("{c}" AS text) ILIKE :search' for c in searchable) + ")")
+            params["search"] = f"%{search}%"
+    where = f" WHERE {' AND '.join(filters)}" if filters else ""
+    count = int(run_query(f"SELECT COUNT(*) AS n FROM {table_sql}{where}", params).n.iloc[0])
+    projection = ",".join(f'"{column}"' for column in columns)
+    order = f' ORDER BY "{date_col}" DESC' if date_col else ""
+    rows = run_query(
+        f"SELECT {projection} FROM {table_sql}{where}{order} LIMIT :limit",
+        {**params, "limit": max(1, min(limit, 10000))},
+    )
+    return count, rows
+
+
+def empty_summary() -> dict[str, Any]:
+    return {
+        "daily": [],
+        "departments": [],
+        "detail": [],
+        "warnings": ["No sales in this date range."],
+        "latest_date": None,
+        "total_sales": 0,
+        "average_per_day": 0,
+        "daily_sales": 0,
+        "daily_qty": 0,
+        "previous_change_pct": None,
+        "week_change_pct": None,
+    }
+
+
+def percentage_change(
+    daily: pd.DataFrame,
+    latest: dt.date | None,
+    field: str,
+    comparison_date: dt.date | None,
+) -> float | None:
+    if not latest or comparison_date not in daily.index:
+        return None
+    comparison_value = daily.at[comparison_date, field]
+    if pd.isna(comparison_value) or comparison_value == 0:
+        return None
+    latest_value = daily.at[latest, field]
+    return float((latest_value - comparison_value) / abs(comparison_value) * 100)
+
+
+def summary_data(data: pd.DataFrame, start: dt.date, end: dt.date) -> dict[str, Any]:
+    in_range = data[(data.sale_date >= start) & (data.sale_date <= end)].copy()
+    if in_range.empty:
+        return empty_summary()
+
+    dates = [date.date() for date in pd.date_range(start, end)]
+    daily = data.groupby("sale_date")[["qty", "amount"]].sum().reindex(dates)
+    latest = in_range.sale_date.max()
+    previous = latest - dt.timedelta(days=1)
+    week_ago = latest - dt.timedelta(days=7)
+
+    department_totals = (
+        in_range.groupby("department")["amount"]
+        .sum()
+        .reset_index(name="amount")
+    )
+    department_daily = (
+        data[data.sale_date.isin([previous, latest])]
+        .pivot_table(
+            index="department",
+            columns="sale_date",
+            values="amount",
+            aggfunc="sum",
+        )
+        .reindex(columns=[previous, latest])
+        .fillna(0)
+    )
+    departments = department_totals.merge(
+        department_daily.rename(columns={previous: "previous", latest: "current"})
+        .reset_index(),
+        on="department",
+        how="left",
+    )
+    departments["change"] = departments["current"] - departments["previous"]
+
+    warnings = []
+    missing_days = [date.isoformat() for date in dates if pd.isna(daily.at[date, "amount"])]
+    if missing_days:
+        warnings.append("Missing days: " + ", ".join(missing_days))
+    values = daily.amount.dropna()
+    if len(values) and (values < values.median() * 0.6).any():
+        warnings.append("One or more days are unusually low compared with the median.")
+
+    total_sales = float(in_range.amount.sum())
+    return {
+        "daily": clean_records(daily.reset_index(names="sale_date")),
+        "departments": clean_records(departments.sort_values("amount", ascending=False)),
+        "detail": clean_records(
+            in_range.sort_values(["sale_date", "amount"], ascending=[True, False])
+        ),
+        "warnings": warnings,
+        "latest_date": latest.isoformat(),
+        "total_sales": total_sales,
+        "average_per_day": float(total_sales / max(1, (end - start).days + 1)),
+        "daily_sales": float(daily.at[latest, "amount"]),
+        "daily_qty": float(daily.at[latest, "qty"]),
+        "previous_change_pct": percentage_change(daily, latest, "amount", previous),
+        "week_change_pct": percentage_change(daily, latest, "amount", week_ago),
+    }

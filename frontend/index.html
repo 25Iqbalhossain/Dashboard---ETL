@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Store Sales Analytics</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/frontend/css/style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-head"><div class="brand-mark">S</div><div><strong>Store Analytics</strong><small>Sales intelligence</small></div></div>
+      <button id="sidebar-toggle" class="icon-button" aria-label="Collapse sidebar">‹</button>
+      <div class="sidebar-section">
+        <div class="section-title">Data source</div>
+        <div class="segmented"><button class="seg active" data-source="database">Database</button><button class="seg" data-source="csv">CSV upload</button></div>
+        <label id="csv-label" class="file-control hidden">Choose sales CSV<input id="csv-file" type="file" accept=".csv,text/csv"></label>
+      </div>
+      <div class="sidebar-section">
+        <div class="section-title">Filters</div>
+        <label>Store<select id="store-select"><option value="-1">All stores</option></select></label>
+        <div class="quick-label">Quick range</div>
+        <div class="quick-grid"><button class="quick" data-days="7">7 days</button><button class="quick" data-days="14">14 days</button><button class="quick active" data-days="30">30 days</button></div>
+        <label>Start date<input id="start-date" type="date"></label>
+        <label>End date<input id="end-date" type="date"></label>
+      </div>
+      <button id="refresh" class="primary-button">Refresh data</button>
+      <div id="sidebar-status" class="sidebar-status">Ready</div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar"><div><div class="eyebrow">WORKSPACE</div><nav class="main-nav"><button class="nav-link active" data-view="dashboard">Sales dashboard</button><button class="nav-link" data-view="explorer">Data explorer</button></nav></div><div id="last-updated" class="last-updated">Ready</div></header>
+      <section id="dashboard-view">
+        <div class="hero"><div><h1>Store performance</h1><p id="hero-subtitle">Select a store and date range to begin</p></div><div class="hero-badge">BBD</div></div>
+        <div id="alerts"></div>
+        <div class="kpi-grid"><article class="kpi"><span>Daily sales</span><strong id="kpi-daily-sales">—</strong><em id="kpi-daily-change">No data</em></article><article class="kpi"><span>Quantity sold</span><strong id="kpi-daily-qty">—</strong><em id="kpi-qty-change">No data</em></article><article class="kpi"><span>Total sales</span><strong id="kpi-total-sales">—</strong><em>Selected range</em></article><article class="kpi"><span>Average per day</span><strong id="kpi-average">—</strong><em>Calendar day</em></article></div>
+        <div class="tabs"><button class="tab active" data-tab="overview">Overview</button><button class="tab" data-tab="departments">Departments</button><button class="tab" data-tab="stores">Stores</button><button class="tab" data-tab="osa">OSA</button><button class="tab" data-tab="detail">Detail</button></div>
+        <section class="tab-panel active" data-panel="overview"><div class="panel"><div class="panel-heading"><div><h2>Daily sales trend</h2><p>Daily sales and rolling seven-day average</p></div></div><div class="chart-wrap"><canvas id="trend-chart"></canvas></div></div></section>
+        <section class="tab-panel" data-panel="departments"><div class="two-panels"><div class="panel"><h2>Top 15 departments</h2><div class="chart-wrap tall"><canvas id="department-chart"></canvas></div></div><div class="panel"><h2>Biggest changes vs previous day</h2><div class="chart-wrap tall"><canvas id="movers-chart"></canvas></div></div></div></section>
+        <section class="tab-panel" data-panel="stores"><div class="panel"><h2>Sales by store</h2><div class="chart-wrap tall"><canvas id="stores-chart"></canvas></div></div></section>
+        <section class="tab-panel" data-panel="osa"><div class="panel"><div class="panel-heading"><div><h2>On-shelf availability</h2><p>Actual units divided by actual plus lost units, only when evaluated</p></div></div><div class="chart-wrap"><canvas id="osa-chart"></canvas></div><div id="osa-table" class="table-wrap"></div></div></section>
+        <section class="tab-panel" data-panel="detail"><div class="panel"><div class="panel-heading"><h2>Sales detail</h2><button id="download-detail" class="secondary-button">Download CSV</button></div><div id="detail-table" class="table-wrap"></div></div></section>
+      </section>
+      <section id="explorer-view" class="hidden"><div class="hero compact"><div><h1>Data explorer</h1><p>Inspect approved reporting datasets without writing SQL</p></div></div><div class="panel explorer-controls"><label>Dataset<select id="explorer-dataset"></select></label><label>Date column<select id="explorer-date-col"><option value="">No date filter</option></select></label><label>Start date<input id="explorer-start" type="date"></label><label>End date<input id="explorer-end" type="date"></label><label>Store IDs<input id="explorer-stores" placeholder="101, 102"></label><label>Category<input id="explorer-category"></label><label>Brand<input id="explorer-brand"></label><label>Search<input id="explorer-search"></label><label>Maximum rows<input id="explorer-limit" type="number" value="1000" min="1" max="10000"></label><div class="column-picker"><span>Columns</span><div id="explorer-columns"></div></div><button id="run-explorer" class="primary-button">Run explorer</button></div><div class="panel"><div id="explorer-count" class="result-count">Choose a dataset and run a query.</div><div id="explorer-table" class="table-wrap"></div><button id="download-explorer" class="secondary-button hidden">Download CSV</button></div></section>
+      <div id="loading" class="loading hidden"><div class="spinner"></div><span>Loading dashboard data…</span></div>
+      <div id="toast" class="toast hidden"></div>
+    </main>
+  </div>
+  <script type="module" src="/frontend/js/app.js"></script>
+</body>
+</html>
