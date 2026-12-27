@@ -301,17 +301,40 @@ function tableHtml(rows) {
   return `<table><thead><tr>${headers}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
-function csvDownload(rows, filename) {
+function csvDownload(rows, filename, button = null) {
   if (!rows.length) return;
+  const label = button?.querySelector(".button-label");
+  const originalLabel = label?.textContent;
+  const objectUrl = URL.createObjectURL(new Blob([
+    "\ufeff" + buildCsv(rows),
+  ], { type: "text/csv" }));
+
+  if (button) {
+    button.disabled = true;
+    button.classList.add("is-loading");
+    button.setAttribute("aria-busy", "true");
+    if (label) label.textContent = "Preparing...";
+  }
+
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = filename;
+  link.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(objectUrl);
+    if (!button) return;
+    button.disabled = false;
+    button.classList.remove("is-loading");
+    button.removeAttribute("aria-busy");
+    if (label) label.textContent = originalLabel;
+  }, 250);
+}
+
+function buildCsv(rows) {
   const columns = Object.keys(rows[0]);
   const csvRows = rows.map((row) => columns.map((column) =>
     `"${String(row[column] ?? "").replaceAll('"', '""')}"`).join(","));
-  const csv = [columns.join(","), ...csvRows].join("\n");
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv" }));
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(link.href);
+  return [columns.join(","), ...csvRows].join("\n");
 }
 
 async function loadDashboard() {
@@ -553,7 +576,7 @@ function bind() {
     }
   });
   $("download-detail").addEventListener("click", () =>
-    csvDownload(state.summary?.detail || [], "sales-detail.csv"));
+    csvDownload(state.summary?.detail || [], "sales-detail.csv", $("download-detail")));
   $("explorer-dataset").addEventListener("change", loadExplorerColumns);
   $("run-explorer").addEventListener("click", runExplorer);
   $("download-explorer").addEventListener("click", () =>
