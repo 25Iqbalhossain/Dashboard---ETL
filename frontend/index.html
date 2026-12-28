@@ -3,52 +3,656 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Store Sales Analytics</title>
+  <title>Dashboard — ETL | Store Sales Analytics</title>
+  <script>
+    (function () {
+      try {
+        var pref = localStorage.getItem("dashboard_theme") || "system";
+        if (pref !== "light" && pref !== "dark" && pref !== "system") pref = "system";
+        var dark = pref === "dark" || (pref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        var resolved = dark ? "dark" : "light";
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.dataset.themePreference = pref;
+        document.documentElement.style.colorScheme = resolved;
+      } catch (e) {
+        document.documentElement.dataset.theme = "light";
+      }
+    })();
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/frontend/css/style.css">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 </head>
 <body>
+  <div id="top-progress" class="top-progress hidden" aria-hidden="true"></div>
+  <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
   <div class="app-shell">
-    <aside id="sidebar" class="sidebar">
-      <div class="sidebar-head"><div class="brand-mark">S</div><div><strong>Store Analytics</strong><small>Sales intelligence</small></div></div>
-      <button id="sidebar-toggle" class="icon-button" aria-label="Collapse sidebar">‹</button>
-      <div class="sidebar-section">
-        <div class="section-title">Data source</div>
-        <div class="segmented"><button class="seg active" data-source="database">Database</button><button class="seg" data-source="csv">CSV upload</button></div>
-        <label id="csv-label" class="file-control hidden">Choose sales CSV<input id="csv-file" type="file" accept=".csv,text/csv"></label>
+    <!-- Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="Filters and controls">
+      <div class="sidebar-head">
+        <div class="brand-group">
+          <div class="brand-mark" aria-hidden="true">S</div>
+          <div class="brand-text">
+            <strong>Dashboard — ETL</strong>
+            <small>Sales intelligence</small>
+          </div>
+        </div>
+        <button id="sidebar-close" class="icon-button" type="button" aria-label="Collapse sidebar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m15 18-6-6 6-6"/>
+          </svg>
+        </button>
       </div>
-      <div class="sidebar-section">
-        <div class="section-title">Filters</div>
-        <label>Store<select id="store-select"><option value="-1">All stores</option></select></label>
-        <div class="quick-label">Quick range</div>
-        <div class="quick-grid"><button class="quick" data-days="7">7 days</button><button class="quick" data-days="14">14 days</button><button class="quick active" data-days="30">30 days</button></div>
-        <label>Start date<input id="start-date" type="date"></label>
-        <label>End date<input id="end-date" type="date"></label>
+
+      <div class="sidebar-body">
+        <div class="sidebar-section">
+          <div class="section-title">Data source</div>
+          <div class="segmented" role="group" aria-label="Data source">
+            <button class="seg active" type="button" data-source="database" aria-pressed="true">Database</button>
+            <button class="seg" type="button" data-source="csv" aria-pressed="false">CSV upload</button>
+          </div>
+          <label id="csv-label" class="file-control hidden">
+            <span>Choose sales CSV file</span>
+            <input id="csv-file" type="file" accept=".csv,text/csv">
+          </label>
+        </div>
+
+        <div class="sidebar-section">
+          <div class="section-title">Filters</div>
+          <label class="sidebar-field">
+            <span>Store</span>
+            <select id="store-select">
+              <option value="-1">All stores</option>
+            </select>
+          </label>
+
+          <div class="section-title">Quick range</div>
+          <div class="quick-grid" role="group" aria-label="Quick date range">
+            <button class="quick" type="button" data-days="7" aria-pressed="false">7 days</button>
+            <button class="quick" type="button" data-days="14" aria-pressed="false">14 days</button>
+            <button class="quick active" type="button" data-days="30" aria-pressed="true">30 days</button>
+          </div>
+
+          <label class="sidebar-field">
+            <span>Start date</span>
+            <input id="start-date" type="date">
+          </label>
+          <label class="sidebar-field">
+            <span>End date</span>
+            <input id="end-date" type="date">
+          </label>
+        </div>
+
+        <div class="sidebar-section">
+          <button id="refresh" class="primary-button full-width" type="button">
+            <svg class="download-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+              <path d="M21 3v6h-6"/>
+            </svg>
+            <span>Refresh data</span>
+          </button>
+        </div>
       </div>
-      <button id="refresh" class="primary-button">Refresh data</button>
-      <div id="sidebar-status" class="sidebar-status">Ready</div>
+
+      <div class="sidebar-footer">
+        <a id="sidebar-admin-link" class="sidebar-admin-link" href="/admin/login">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+          <span id="sidebar-admin-label">Admin sign in</span>
+        </a>
+        <div id="sidebar-status" class="sidebar-status">Ready</div>
+      </div>
     </aside>
 
-    <main class="main-content">
-      <header class="topbar"><div><div class="eyebrow">WORKSPACE</div><nav class="main-nav"><button class="nav-link active" data-view="dashboard">Sales dashboard</button><button class="nav-link" data-view="explorer">Data explorer</button></nav></div><div id="last-updated" class="last-updated">Ready</div></header>
-      <section id="dashboard-view">
-        <div class="hero"><div><h1>Store performance</h1><p id="hero-subtitle">Select a store and date range to begin</p></div><div class="hero-badge">BBD</div></div>
-        <div id="alerts"></div>
-        <div class="kpi-grid"><article class="kpi"><span>Daily sales</span><strong id="kpi-daily-sales">—</strong><em id="kpi-daily-change">No data</em></article><article class="kpi"><span>Quantity sold</span><strong id="kpi-daily-qty">—</strong><em id="kpi-qty-change">No data</em></article><article class="kpi"><span>Total sales</span><strong id="kpi-total-sales">—</strong><em>Selected range</em></article><article class="kpi"><span>Average per day</span><strong id="kpi-average">—</strong><em>Calendar day</em></article></div>
-        <div class="tabs"><button class="tab active" data-tab="overview">Overview</button><button class="tab" data-tab="departments">Departments</button><button class="tab" data-tab="stores">Stores</button><button class="tab" data-tab="osa">OSA</button><button class="tab" data-tab="detail">Detail</button></div>
-        <section class="tab-panel active" data-panel="overview"><div class="panel"><div class="panel-heading"><div><h2>Daily sales trend</h2><p>Daily sales and rolling seven-day average</p></div></div><div class="chart-wrap"><canvas id="trend-chart"></canvas></div></div></section>
-        <section class="tab-panel" data-panel="departments"><div class="two-panels"><div class="panel"><h2>Top 15 departments</h2><div class="chart-wrap tall"><canvas id="department-chart"></canvas></div></div><div class="panel"><h2>Biggest changes vs previous day</h2><div class="chart-wrap tall"><canvas id="movers-chart"></canvas></div></div></div></section>
-        <section class="tab-panel" data-panel="stores"><div class="panel"><h2>Sales by store</h2><div class="chart-wrap tall"><canvas id="stores-chart"></canvas></div></div></section>
-        <section class="tab-panel" data-panel="osa"><div class="panel"><div class="panel-heading"><div><h2>On-shelf availability</h2><p>Actual units divided by actual plus lost units, only when evaluated</p></div></div><div class="chart-wrap"><canvas id="osa-chart"></canvas></div><div id="osa-table" class="table-wrap"></div></div></section>
-        <section class="tab-panel" data-panel="detail"><div class="panel detail-panel"><div class="panel-heading"><h2>Sales detail</h2></div><div id="detail-table" class="table-wrap"></div><div class="table-actions"><button id="download-detail" class="primary-button csv-download-button" type="button" aria-label="Download sales detail as CSV"><svg class="download-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0 4-4m-4 4-4-4M5 16v2.5A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5V16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="button-spinner" aria-hidden="true"></span><span class="button-label">Download CSV</span></button></div></div></section>
-      </section>
-      <section id="explorer-view" class="hidden"><div class="hero compact"><div><h1>Data explorer</h1><p>Inspect approved reporting datasets without writing SQL</p></div></div><div class="panel explorer-controls"><label>Dataset<select id="explorer-dataset"></select></label><label>Date column<select id="explorer-date-col"><option value="">No date filter</option></select></label><label>Start date<input id="explorer-start" type="date"></label><label>End date<input id="explorer-end" type="date"></label><label>Store IDs<input id="explorer-stores" placeholder="101, 102"></label><label>Category<input id="explorer-category"></label><label>Brand<input id="explorer-brand"></label><label>Search<input id="explorer-search"></label><label>Maximum rows<input id="explorer-limit" type="number" value="1000" min="1" max="10000"></label><div class="column-picker"><span>Columns</span><div id="explorer-columns"></div></div><button id="run-explorer" class="primary-button">Run explorer</button></div><div class="panel"><div id="explorer-count" class="result-count">Choose a dataset and run a query.</div><div id="explorer-table" class="table-wrap"></div><button id="download-explorer" class="secondary-button hidden">Download CSV</button></div></section>
-      <div id="loading" class="loading hidden"><div class="spinner"></div><span>Loading dashboard data…</span></div>
-      <div id="toast" class="toast hidden"></div>
-    </main>
+    <!-- Main Area -->
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="sidebar-toggle" class="topbar-icon-btn" type="button" aria-label="Toggle sidebar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="3" y1="6" x2="21" y2="6"/>
+              <line x1="3" y1="12" x2="21" y2="12"/>
+              <line x1="3" y1="18" x2="21" y2="18"/>
+            </svg>
+          </button>
+
+          <nav class="main-nav" aria-label="Workspace navigation">
+            <button class="nav-link active" type="button" data-view="dashboard">Sales dashboard</button>
+            <button class="nav-link" type="button" data-view="explorer">Data explorer</button>
+            <button class="nav-link" type="button" data-view="pipeline">Pipeline status</button>
+            <button class="nav-link" type="button" data-view="settings">Admin settings</button>
+          </nav>
+        </div>
+
+        <div class="topbar-right">
+          <span id="last-updated" class="last-updated">Ready</span>
+
+          <div class="theme-switcher" role="group" aria-label="Appearance theme">
+            <button class="theme-btn" type="button" data-theme-choice="light" title="Light mode" aria-label="Light mode" aria-pressed="false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4"/>
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+              </svg>
+              <span>Light</span>
+            </button>
+            <button class="theme-btn" type="button" data-theme-choice="dark" title="Dark mode" aria-label="Dark mode" aria-pressed="false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+              </svg>
+              <span>Dark</span>
+            </button>
+            <button class="theme-btn" type="button" data-theme-choice="system" title="System theme" aria-label="System theme" aria-pressed="false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="3" width="20" height="14" rx="2"/>
+                <line x1="8" y1="21" x2="16" y2="21"/>
+                <line x1="12" y1="17" x2="12" y2="21"/>
+              </svg>
+              <span>System</span>
+            </button>
+          </div>
+
+          <a id="header-auth-pill" class="auth-pill" href="/admin/login">
+            <span class="auth-dot" aria-hidden="true"></span>
+            <span class="auth-label" id="header-auth-label">Admin Login</span>
+          </a>
+        </div>
+      </header>
+
+      <main class="main-content">
+        <div class="view-container">
+          <!-- ============================================================ -->
+          <!-- SALES DASHBOARD VIEW                                         -->
+          <!-- ============================================================ -->
+          <section id="dashboard-view">
+            <div class="hero">
+              <div>
+                <h1>Store performance</h1>
+                <p id="hero-subtitle">Select a store and date range to begin</p>
+              </div>
+              <div class="hero-badge">BBD</div>
+            </div>
+
+            <div id="alerts" aria-live="polite"></div>
+
+            <div class="kpi-grid">
+              <article class="kpi">
+                <span class="kpi-label">Daily sales</span>
+                <strong class="kpi-value" id="kpi-daily-sales">—</strong>
+                <em class="kpi-meta" id="kpi-daily-change">No data</em>
+              </article>
+              <article class="kpi">
+                <span class="kpi-label">Quantity sold</span>
+                <strong class="kpi-value" id="kpi-daily-qty">—</strong>
+                <em class="kpi-meta" id="kpi-qty-change">No data</em>
+              </article>
+              <article class="kpi">
+                <span class="kpi-label">Total sales</span>
+                <strong class="kpi-value" id="kpi-total-sales">—</strong>
+                <em class="kpi-meta">Selected range</em>
+              </article>
+              <article class="kpi">
+                <span class="kpi-label">Average per day</span>
+                <strong class="kpi-value" id="kpi-average">—</strong>
+                <em class="kpi-meta">Calendar day</em>
+              </article>
+            </div>
+
+            <div class="tabs" role="tablist" aria-label="Dashboard sections">
+              <button class="tab active" type="button" role="tab" aria-selected="true" data-tab="overview">Overview</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-tab="departments">Departments</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-tab="stores">Stores</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-tab="osa">OSA</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-tab="detail">Detail</button>
+            </div>
+
+            <section class="tab-panel active" data-panel="overview" role="tabpanel">
+              <div class="panel">
+                <div class="panel-heading">
+                  <div>
+                    <h2>Daily sales trend</h2>
+                    <p class="panel-subtitle">Daily sales and rolling seven-day average</p>
+                  </div>
+                </div>
+                <div class="chart-wrap">
+                  <canvas id="trend-chart"></canvas>
+                </div>
+              </div>
+            </section>
+
+            <section class="tab-panel" data-panel="departments" role="tabpanel">
+              <div class="two-panels">
+                <div class="panel">
+                  <div class="panel-heading">
+                    <div>
+                      <h2>Top 15 departments</h2>
+                      <p class="panel-subtitle">Highest revenue categories in range</p>
+                    </div>
+                  </div>
+                  <div class="chart-wrap tall">
+                    <canvas id="department-chart"></canvas>
+                  </div>
+                </div>
+                <div class="panel">
+                  <div class="panel-heading">
+                    <div>
+                      <h2>Biggest changes vs previous day</h2>
+                      <p class="panel-subtitle">Top gainers and decliners</p>
+                    </div>
+                  </div>
+                  <div class="chart-wrap tall">
+                    <canvas id="movers-chart"></canvas>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="tab-panel" data-panel="stores" role="tabpanel">
+              <div class="panel">
+                <div class="panel-heading">
+                  <div>
+                    <h2>Sales by store</h2>
+                    <p class="panel-subtitle">Visible when "All stores" is selected</p>
+                  </div>
+                </div>
+                <div class="chart-wrap tall">
+                  <canvas id="stores-chart"></canvas>
+                </div>
+              </div>
+            </section>
+
+            <section class="tab-panel" data-panel="osa" role="tabpanel">
+              <div class="panel">
+                <div class="panel-heading">
+                  <div>
+                    <h2>On-shelf availability</h2>
+                    <p class="panel-subtitle">Actual units divided by actual plus lost units, only when evaluated</p>
+                  </div>
+                </div>
+                <div class="chart-wrap">
+                  <canvas id="osa-chart"></canvas>
+                </div>
+                <div id="osa-table" class="table-wrap" style="margin-top:16px"></div>
+              </div>
+            </section>
+
+            <section class="tab-panel" data-panel="detail" role="tabpanel">
+              <div class="panel">
+                <div class="table-toolbar">
+                  <div class="table-toolbar-left">
+                    <h2>Sales detail</h2>
+                    <span id="detail-count" class="result-count">No rows loaded</span>
+                  </div>
+                  <div class="table-toolbar-right">
+                    <input id="detail-search" class="table-search" type="search" placeholder="Filter date or department…" aria-label="Filter sales detail rows">
+                    <select id="detail-page-size" class="page-size-select" aria-label="Rows per page">
+                      <option value="25" selected>25 / page</option>
+                      <option value="50">50 / page</option>
+                      <option value="100">100 / page</option>
+                      <option value="500">500 / page</option>
+                    </select>
+                    <button id="download-detail" class="primary-button btn-sm" type="button" aria-label="Download sales detail as CSV" disabled>
+                      <svg class="download-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 16v2.5A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5V16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                      <span class="button-spinner" aria-hidden="true"></span>
+                      <span class="button-label">Download CSV</span>
+                    </button>
+                  </div>
+                </div>
+                <div id="detail-table" class="table-wrap"></div>
+                <div id="detail-pagination" class="table-pagination hidden"></div>
+              </div>
+            </section>
+          </section>
+
+          <!-- ============================================================ -->
+          <!-- DATA EXPLORER VIEW                                           -->
+          <!-- ============================================================ -->
+          <section id="explorer-view" class="hidden">
+            <div class="hero compact">
+              <div>
+                <h1>Data explorer</h1>
+                <p>Inspect approved reporting datasets with server-side filtering and pagination</p>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="explorer-controls">
+                <label class="form-field">
+                  <span>Dataset</span>
+                  <select id="explorer-dataset"></select>
+                </label>
+                <label class="form-field">
+                  <span>Date column</span>
+                  <select id="explorer-date-col">
+                    <option value="">No date filter</option>
+                  </select>
+                </label>
+                <label class="form-field">
+                  <span>Rows per page</span>
+                  <select id="explorer-limit">
+                    <option value="25">25</option>
+                    <option value="50" selected>50</option>
+                    <option value="100">100</option>
+                    <option value="250">250</option>
+                    <option value="1000">1000</option>
+                  </select>
+                </label>
+                <label class="form-field">
+                  <span>Start date</span>
+                  <input id="explorer-start" type="date">
+                </label>
+                <label class="form-field">
+                  <span>End date</span>
+                  <input id="explorer-end" type="date">
+                </label>
+                <label class="form-field">
+                  <span>Store IDs</span>
+                  <input id="explorer-stores" placeholder="101, 102">
+                </label>
+                <label class="form-field">
+                  <span>Category</span>
+                  <input id="explorer-category" placeholder="Optional filter">
+                </label>
+                <label class="form-field">
+                  <span>Brand</span>
+                  <input id="explorer-brand" placeholder="Optional filter">
+                </label>
+                <label class="form-field">
+                  <span>Search</span>
+                  <input id="explorer-search" placeholder="SKU, product, status, store…">
+                </label>
+
+                <div class="column-picker">
+                  <div class="column-picker-head">
+                    <span>Columns</span>
+                    <div class="column-picker-actions">
+                      <button id="explorer-cols-all" class="secondary-button btn-sm" type="button">Select all</button>
+                      <button id="explorer-cols-default" class="secondary-button btn-sm" type="button">Default (8)</button>
+                    </div>
+                  </div>
+                  <div id="explorer-columns" class="column-picker-grid"></div>
+                </div>
+
+                <div class="explorer-submit-row">
+                  <button id="explorer-reset" class="secondary-button" type="button">Reset filters</button>
+                  <button id="run-explorer" class="primary-button" type="button">Run query</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="table-toolbar">
+                <div class="table-toolbar-left">
+                  <h2>Query results</h2>
+                  <span id="explorer-count" class="result-count">Choose a dataset and run a query.</span>
+                </div>
+                <div class="table-toolbar-right">
+                  <button id="download-explorer" class="primary-button btn-sm" type="button" disabled>
+                    <svg class="download-icon" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 16v2.5A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5V16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                    <span class="button-spinner" aria-hidden="true"></span>
+                    <span class="button-label">Download CSV</span>
+                  </button>
+                </div>
+              </div>
+              <div id="explorer-table" class="table-wrap">
+                <div class="empty-state">
+                  <strong>Ready to explore</strong>
+                  <p>Select an approved dataset above and click Run query to inspect rows.</p>
+                </div>
+              </div>
+              <div id="explorer-pagination" class="table-pagination hidden"></div>
+            </div>
+          </section>
+
+          <!-- ============================================================ -->
+          <!-- PIPELINE STATUS VIEW (read-only public.etl_checkpoint)       -->
+          <!-- ============================================================ -->
+          <section id="pipeline-view" class="hidden">
+            <div class="hero compact">
+              <div>
+                <h1>Pipeline status</h1>
+                <p>Read-only view of ETL sync checkpoints from PostgreSQL</p>
+              </div>
+              <button id="pipeline-refresh" class="secondary-button btn-sm" type="button">Refresh checkpoints</button>
+            </div>
+
+            <div id="pipeline-summary" class="status-summary-grid">
+              <div class="status-summary-card">
+                <span class="status-badge status-neutral"><span class="status-dot"></span>TOTAL</span>
+                <strong id="pipe-total">0</strong>
+              </div>
+              <div class="status-summary-card">
+                <span class="status-badge status-completed"><span class="status-dot"></span>COMPLETED</span>
+                <strong id="pipe-completed">0</strong>
+              </div>
+              <div class="status-summary-card">
+                <span class="status-badge status-failed"><span class="status-dot"></span>FAILED</span>
+                <strong id="pipe-failed">0</strong>
+              </div>
+              <div class="status-summary-card">
+                <span class="status-badge status-no-new-data"><span class="status-dot"></span>NO_NEW_DATA</span>
+                <strong id="pipe-nodata">0</strong>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="table-toolbar">
+                <div class="table-toolbar-left">
+                  <h2>Sync checkpoints</h2>
+                  <span id="pipeline-count" class="result-count">Open this tab to load checkpoint history.</span>
+                </div>
+                <div class="table-toolbar-right">
+                  <input id="pipeline-search" class="table-search" type="search" placeholder="Filter status or name…" aria-label="Filter pipeline checkpoints">
+                  <button id="download-pipeline" class="primary-button btn-sm" type="button" disabled>
+                    <svg class="download-icon" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 16v2.5A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5V16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                    <span class="button-spinner" aria-hidden="true"></span>
+                    <span class="button-label">Download CSV</span>
+                  </button>
+                </div>
+              </div>
+              <div id="pipeline-table" class="table-wrap"></div>
+              <div id="pipeline-pagination" class="table-pagination hidden"></div>
+            </div>
+          </section>
+
+          <!-- ============================================================ -->
+          <!-- ADMIN SETTINGS VIEW                                          -->
+          <!-- ============================================================ -->
+          <section id="settings-view" class="hidden">
+            <div class="hero compact">
+              <div>
+                <h1>Admin settings</h1>
+                <p>Manage administrator profile, security, sessions, appearance, and system status</p>
+              </div>
+              <button id="settings-logout-btn" class="secondary-button btn-sm hidden" type="button">Sign out</button>
+            </div>
+
+            <!-- Shown when unauthenticated -->
+            <div id="settings-auth-gate" class="panel hidden">
+              <div class="empty-state">
+                <strong>Administrator authentication required</strong>
+                <p>Sign in with your administrator account to manage settings, change your password, inspect database status, and review audit logs.</p>
+                <a class="primary-button" href="/admin/login?next=/admin/settings" style="margin-top:10px">Go to Admin Login</a>
+              </div>
+            </div>
+
+            <!-- Shown when authenticated -->
+            <div id="settings-content" class="hidden">
+              <div class="settings-grid">
+                <!-- Profile -->
+                <article class="panel">
+                  <div class="panel-heading">
+                    <div>
+                      <h2>Admin profile</h2>
+                      <p class="panel-subtitle">Account details and display name</p>
+                    </div>
+                  </div>
+                  <div class="info-list" style="margin-bottom:14px">
+                    <div class="info-item"><span>Username</span><strong id="profile-username">—</strong></div>
+                    <div class="info-item"><span>Role</span><strong id="profile-role">admin</strong></div>
+                    <div class="info-item"><span>Last login</span><strong id="profile-last-login">—</strong></div>
+                    <div class="info-item"><span>Session expires</span><strong id="profile-session-exp">—</strong></div>
+                  </div>
+                  <form id="profile-form" class="settings-form">
+                    <label class="form-field">
+                      <span>Display name</span>
+                      <input id="profile-display-name" type="text" maxlength="100" required>
+                    </label>
+                    <div id="profile-feedback" class="form-feedback hidden"></div>
+                    <div>
+                      <button class="primary-button btn-sm" type="submit">Save profile</button>
+                    </div>
+                  </form>
+                </article>
+
+                <!-- Change Password -->
+                <article class="panel">
+                  <div class="panel-heading">
+                    <div>
+                      <h2>Change password</h2>
+                      <p class="panel-subtitle">Current password required; signs out other sessions</p>
+                    </div>
+                  </div>
+                  <form id="password-form" class="settings-form">
+                    <label class="form-field">
+                      <span>Current password</span>
+                      <input id="pw-current" type="password" autocomplete="current-password" required>
+                    </label>
+                    <label class="form-field">
+                      <span>New password</span>
+                      <input id="pw-new" type="password" autocomplete="new-password" minlength="10" required>
+                    </label>
+                    <label class="form-field">
+                      <span>Confirm new password</span>
+                      <input id="pw-confirm" type="password" autocomplete="new-password" minlength="10" required>
+                    </label>
+                    <p class="form-hint">Minimum 10 characters with uppercase, lowercase, number, and special character.</p>
+                    <div id="password-feedback" class="form-feedback hidden"></div>
+                    <div>
+                      <button class="primary-button btn-sm" type="submit">Update password</button>
+                    </div>
+                  </form>
+                </article>
+
+                <!-- Theme Preferences -->
+                <article class="panel">
+                  <div class="panel-heading">
+                    <div>
+                      <h2>Theme preferences</h2>
+                      <p class="panel-subtitle">Applies immediately and persists as the admin default</p>
+                    </div>
+                  </div>
+                  <div class="theme-cards" role="group" aria-label="Appearance mode">
+                    <button class="theme-option-card" type="button" data-theme-choice="light" aria-pressed="false">
+                      <strong>Light Mode</strong>
+                      <small>Bright high-contrast workspace</small>
+                    </button>
+                    <button class="theme-option-card" type="button" data-theme-choice="dark" aria-pressed="false">
+                      <strong>Dark Mode</strong>
+                      <small>Low-glare slate palette</small>
+                    </button>
+                    <button class="theme-option-card" type="button" data-theme-choice="system" aria-pressed="false">
+                      <strong>System Mode</strong>
+                      <small>Matches OS preference (default)</small>
+                    </button>
+                  </div>
+                  <div id="theme-feedback" class="form-feedback hidden" style="margin-top:12px"></div>
+                </article>
+
+                <!-- Application & Database Status -->
+                <article class="panel">
+                  <div class="panel-heading">
+                    <div>
+                      <h2>Application &amp; database status</h2>
+                      <p class="panel-subtitle">Credentials and connection strings are never exposed</p>
+                    </div>
+                    <button id="status-refresh-btn" class="secondary-button btn-sm" type="button">Check status</button>
+                  </div>
+                  <div id="system-status-grid" class="info-list">
+                    <div class="info-item"><span>Loading…</span><strong>—</strong></div>
+                  </div>
+                </article>
+
+                <!-- Active Sessions -->
+                <article class="panel panel-full">
+                  <div class="panel-heading">
+                    <div>
+                      <h2>Active sessions</h2>
+                      <p class="panel-subtitle">Manage signed-in browsers for your administrator account</p>
+                    </div>
+                    <button id="revoke-other-sessions" class="danger-button btn-sm" type="button">Revoke other sessions</button>
+                  </div>
+                  <div id="sessions-table" class="table-wrap"></div>
+                </article>
+
+                <!-- Admin Account Management -->
+                <article class="panel panel-full">
+                  <div class="panel-heading">
+                    <div>
+                      <h2>Administrator accounts</h2>
+                      <p class="panel-subtitle">Add or toggle additional admin accounts (first admin is created via CLI only)</p>
+                    </div>
+                  </div>
+                  <div id="admin-users-table" class="table-wrap" style="margin-bottom:16px"></div>
+                  <form id="create-admin-form" class="admin-create-grid">
+                    <label class="form-field">
+                      <span>New username</span>
+                      <input id="new-admin-username" type="text" required placeholder="ops_admin">
+                    </label>
+                    <label class="form-field">
+                      <span>Display name</span>
+                      <input id="new-admin-display" type="text" placeholder="Operations Admin">
+                    </label>
+                    <label class="form-field">
+                      <span>Password</span>
+                      <input id="new-admin-password" type="password" autocomplete="new-password" required>
+                    </label>
+                    <label class="form-field">
+                      <span>Confirm password</span>
+                      <input id="new-admin-confirm" type="password" autocomplete="new-password" required>
+                    </label>
+                    <div class="explorer-submit-row" style="justify-content:space-between">
+                      <div id="create-admin-feedback" class="form-feedback hidden" style="flex:1"></div>
+                      <button class="primary-button btn-sm" type="submit">Add administrator</button>
+                    </div>
+                  </form>
+                </article>
+
+                <!-- Audit Logs -->
+                <article class="panel panel-full">
+                  <div class="panel-heading">
+                    <div>
+                      <h2>Recent admin audit log</h2>
+                      <p class="panel-subtitle">Security events stored in SQLite</p>
+                    </div>
+                    <button id="audit-refresh-btn" class="secondary-button btn-sm" type="button">Refresh</button>
+                  </div>
+                  <div id="audit-table" class="table-wrap"></div>
+                </article>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
   </div>
+
+  <div id="loading" class="loading-pill hidden" role="status" aria-live="polite">
+    <div class="spinner" aria-hidden="true"></div>
+    <span id="loading-text">Loading dashboard data…</span>
+  </div>
+
+  <div id="toast" class="toast hidden" role="alert" aria-live="assertive"></div>
+
   <script type="module" src="/frontend/js/app.js"></script>
 </body>
 </html>

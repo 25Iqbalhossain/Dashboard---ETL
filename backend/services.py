@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import math
 import os
+import time
 import uuid
 from collections.abc import Iterator
 from functools import lru_cache
@@ -305,7 +307,7 @@ def columns_for(table: str) -> pd.DataFrame:
 def explorer_query(table: str, columns: list[str], date_col: str | None,
                    start: dt.date | None, end: dt.date | None,
                    stores: list[int], category: str, brand: str, search: str,
-                   limit: int) -> tuple[int, pd.DataFrame]:
+                   limit: int, offset: int = 0) -> tuple[int, pd.DataFrame]:
     table_sql = safe_table(table)
     metadata = columns_for(table)
     allowed = set(metadata.column_name.tolist())
@@ -335,7 +337,14 @@ def explorer_query(table: str, columns: list[str], date_col: str | None,
         filters.append('"brand" ILIKE :brand')
         params["brand"] = f"%{brand}%"
     if search:
-        searchable = [c for c in ("sku", "product_name", "store_name", "brand", "name") if c in allowed]
+        searchable = [
+            c for c in (
+                "sku", "product_name", "store_name", "brand", "name",
+                "status", "sync_status", "pipeline_name", "table_name",
+                "job_name", "entity_name", "error_message",
+            )
+            if c in allowed
+        ]
         if searchable:
             filters.append("(" + " OR ".join(f'CAST("{c}" AS text) ILIKE :search' for c in searchable) + ")")
             params["search"] = f"%{search}%"
@@ -343,11 +352,79 @@ def explorer_query(table: str, columns: list[str], date_col: str | None,
     count = int(run_query(f"SELECT COUNT(*) AS n FROM {table_sql}{where}", params).n.iloc[0])
     projection = ",".join(f'"{column}"' for column in columns)
     order = f' ORDER BY "{date_col}" DESC' if date_col else ""
+    safe_limit = max(1, min(limit, 10000))
+    safe_offset = max(0, offset)
     rows = run_query(
-        f"SELECT {projection} FROM {table_sql}{where}{order} LIMIT :limit",
-        {**params, "limit": max(1, min(limit, 10000))},
+        f"SELECT {projection} FROM {table_sql}{where}{order} LIMIT :limit OFFSET :offset",
+        {**params, "limit": safe_limit, "offset": safe_offset},
     )
     return count, rows
+
+
+def load_etl_checkpoints(limit: int = 100, offset: int = 0) -> dict[str, Any]:
+    """Read ETL checkpoint rows from public.etl_checkpoint (read-only)."""
+    table = "public.etl_checkpoint"
+    present_tables = {entry["table"] for entry in available_tables()}
+    if table not in present_tables:
+        return {"available": False, "count": 0, "columns": [], "rows": []}
+    metadata = columns_for(table)
+    columns = metadata.column_name.tolist()
+    order_col = next(
+        (
+            candidate
+            for candidate in (
+                "updated_at", "completed_at", "last_run_at",
+                "started_at", "created_at", "checkpoint_date", "sales_date",
+            )
+            if candidate in columns
+        ),
+        None,
+    )
+    table_sql = safe_table(table)
+    count = int(run_query(f"SELECT COUNT(*) AS n FROM {table_sql}").n.iloc[0])
+    order_sql = f' ORDER BY "{order_col}" DESC NULLS LAST' if order_col else ""
+    projection = ", ".join(f'"{col}"' for col in columns)
+    safe_limit = max(1, min(limit, 500))
+    safe_offset = max(0, offset)
+    rows = run_query(
+        f"SELECT {projection} FROM {table_sql}{order_sql} LIMIT :limit OFFSET :offset",
+        {"limit": safe_limit, "offset": safe_offset},
+    )
+    return {
+        "available": True,
+        "count": count,
+        "columns": columns,
+        "rows": clean_records(rows),
+    }
+
+
+def get_postgres_status() -> dict[str, Any]:
+    """Return safe PostgreSQL connectivity status without exposing credentials or URLs."""
+    configured = bool(os.getenv("DATABASE_URL"))
+    if not configured:
+        return {"status": "not_configured", "read_only": True}
+    start = time.perf_counter()
+    try:
+        df = run_query(
+            "SELECT current_setting('transaction_read_only') AS ro, "
+            "split_part(version(), ' ', 1) || ' ' || split_part(version(), ' ', 2) AS ver"
+        )
+        latency_ms = round((time.perf_counter() - start) * 1000, 1)
+        read_only = str(df.ro.iloc[0]).lower() == "on" if not df.empty else True
+        engine_version = str(df.ver.iloc[0]) if not df.empty else "PostgreSQL"
+        return {
+            "status": "connected",
+            "read_only": read_only,
+            "latency_ms": latency_ms,
+            "engine": engine_version,
+        }
+    except Exception:
+        logging.getLogger(__name__).warning("PostgreSQL status check failed")
+        return {
+            "status": "unavailable",
+            "read_only": True,
+            "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+        }
 
 
 def empty_summary() -> dict[str, Any]:
@@ -362,6 +439,7 @@ def empty_summary() -> dict[str, Any]:
         "daily_sales": 0,
         "daily_qty": 0,
         "previous_change_pct": None,
+        "qty_previous_change_pct": None,
         "week_change_pct": None,
     }
 
@@ -438,5 +516,6 @@ def summary_data(data: pd.DataFrame, start: dt.date, end: dt.date) -> dict[str, 
         "daily_sales": float(daily.at[latest, "amount"]),
         "daily_qty": float(daily.at[latest, "qty"]),
         "previous_change_pct": percentage_change(daily, latest, "amount", previous),
+        "qty_previous_change_pct": percentage_change(daily, latest, "qty", previous),
         "week_change_pct": percentage_change(daily, latest, "amount", week_ago),
     }
