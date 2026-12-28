@@ -119,15 +119,19 @@ def get_client_ip(request: Request) -> str:
 
 def is_https_request(request: Request) -> bool:
     mode = config.get_cookie_secure_mode()
-    if mode == "true":
-        return True
     if mode == "false":
         return False
     if config.trust_proxy_headers():
         proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
         if proto == "https":
             return True
-    return request.url.scheme == "https"
+    is_https = request.url.scheme == "https"
+    if mode == "true" and not is_https:
+        # Browsers silently discard Secure cookies on HTTP origins, including
+        # the documented http://host:1415 deployment. Proxies should provide
+        # X-Forwarded-Proto: https when TLS terminates upstream.
+        logger.warning("COOKIE_SECURE=true but request is not HTTPS; issuing a non-Secure cookie for this HTTP origin")
+    return is_https
 
 
 def set_session_cookie(
@@ -540,7 +544,16 @@ def require_csrf(request: Request, session: SessionContext) -> None:
         if expected_host and origin_clean not in allowed_origins:
             from urllib.parse import urlparse
             parsed_origin = urlparse(origin_clean)
-            if parsed_origin.netloc.lower() != expected_host.lower():
+            origin_netloc = parsed_origin.netloc.lower()
+            expected_lower = expected_host.split(",", 1)[0].strip().lower()
+            same_netloc = origin_netloc == expected_lower
+            # Reverse proxies sometimes pass Host without the external port (e.g. $host instead of $http_host).
+            proxy_same_hostname = (
+                config.trust_proxy_headers()
+                and ":" not in expected_lower
+                and (parsed_origin.hostname or "").lower() == expected_lower
+            )
+            if not same_netloc and not proxy_same_hostname:
                 raise HTTPException(status_code=403, detail="Cross-origin request denied.")
 
 

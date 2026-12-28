@@ -21,7 +21,7 @@ import requests
 _TEST_TMPDIR = tempfile.TemporaryDirectory(prefix="dashboard_etl_test_")
 _TEST_DB_PATH = Path(_TEST_TMPDIR.name) / "admin_test.sqlite3"
 os.environ["ADMIN_DB_PATH"] = str(_TEST_DB_PATH)
-os.environ["COOKIE_SECURE"] = "false"  # local HTTP test server
+os.environ["COOKIE_SECURE"] = "true"  # verify forced-secure setting remains usable on the HTTP test origin
 os.environ["LOGIN_RATE_LIMIT_MAX_PER_USER"] = "4"
 os.environ["LOGIN_RATE_LIMIT_MAX_PER_IP"] = "12"
 os.environ["LOGIN_RATE_LIMIT_WINDOW_SECONDS"] = "300"
@@ -143,6 +143,31 @@ class AdminDbAndAuthUnitTests(unittest.TestCase):
         self.assertIn("previous_change_pct", summary)
         self.assertGreater(summary["total_sales"], 0)
 
+    def test_checkpoint_status_derivation(self) -> None:
+        self.assertEqual(services.derive_checkpoint_status({"pipeline_name": "sales_etl_cycle_completed"}), "COMPLETED")
+        self.assertEqual(services.derive_checkpoint_status({"pipeline_name": "boh_etl_status_FAILED"}), "FAILED")
+        self.assertEqual(services.derive_checkpoint_status({"pipeline_name": "sales_etl_status_NO_NEW_DATA"}), "NO_NEW_DATA")
+        self.assertEqual(services.derive_checkpoint_status({"pipeline_name": "user_full_details_pipeline"}), "CHECKPOINT")
+
+    def test_clean_records_handles_jsonb_decimal_and_timestamps(self) -> None:
+        import datetime as dt
+        import decimal
+        import pandas as pd
+
+        df = pd.DataFrame([{
+            "amount": decimal.Decimal("12.50"),
+            "meta": {"ok": True},
+            "tags": ["a", "b"],
+            "updated_at": pd.Timestamp("2026-12-28 14:35:10"),
+            "sales_date": dt.date(2026, 12, 27),
+        }])
+        recs = services.clean_records(df)
+        self.assertEqual(recs[0]["amount"], 12.5)
+        self.assertEqual(recs[0]["meta"], {"ok": True})
+        self.assertEqual(recs[0]["tags"], ["a", "b"])
+        self.assertEqual(recs[0]["updated_at"], "2026-12-28T14:35:10")
+        self.assertEqual(recs[0]["sales_date"], "2026-12-27")
+
 
 class LiveServerIntegrationTests(unittest.TestCase):
     @classmethod
@@ -207,7 +232,7 @@ class LiveServerIntegrationTests(unittest.TestCase):
         _TEST_TMPDIR.cleanup()
 
     def test_01_pages_and_security_headers(self) -> None:
-        for path in ("/", "/admin/login", "/admin/settings"):
+        for path in ("/", "/explorer", "/pipeline", "/admin/login", "/admin/settings"):
             r = requests.get(f"{self.base_url}{path}", timeout=5)
             self.assertEqual(r.status_code, 200, path)
             self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
@@ -280,6 +305,10 @@ class LiveServerIntegrationTests(unittest.TestCase):
         csrf = r_login.json()["csrf_token"]
         self.assertTrue(csrf)
         self.assertIn(config.SESSION_COOKIE_NAME, s.cookies.get_dict())
+        session_cookie = next(
+            cookie for cookie in s.cookies if cookie.name == config.SESSION_COOKIE_NAME
+        )
+        self.assertFalse(session_cookie.secure, "HTTP origins must receive a cookie they can return")
 
         # Verify /api/auth/me works
         r_me = s.get(f"{self.base_url}/api/auth/me", timeout=5)

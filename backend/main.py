@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DatabaseError, OperationalError, TimeoutError as SQLAlchemyTimeoutError
 
 from . import admin_db, auth, config, services
 
@@ -155,6 +155,18 @@ def database_unavailable() -> HTTPException:
     return HTTPException(status_code=503, detail=DATABASE_ERROR)
 
 
+def handle_db_error(exc: Exception, context: str) -> HTTPException:
+    msg = str(exc).lower()
+    if "statement timeout" in msg or "querycanceled" in msg:
+        logger.warning("%s hit PostgreSQL statement timeout", context)
+        return HTTPException(
+            status_code=504,
+            detail="Query timed out on PostgreSQL. Try a shorter date range (e.g. 7 days) or retry.",
+        )
+    logger.warning("%s database error: %s", context, type(exc).__name__)
+    return database_unavailable()
+
+
 # ---------------------------------------------------------------------------
 # Existing Read-Only Dashboard Endpoints (preserved)
 # ---------------------------------------------------------------------------
@@ -224,8 +236,8 @@ def sales_summary(
         raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except OperationalError as exc:
-        raise database_unavailable() from exc
+    except (OperationalError, SQLAlchemyTimeoutError, DatabaseError) as exc:
+        raise handle_db_error(exc, "sales_summary") from exc
     except Exception as exc:
         logger.exception("Sales summary failed")
         raise HTTPException(status_code=500, detail="Sales summary query failed.") from exc
@@ -255,8 +267,8 @@ def sales_osa(start: str, end: str, store_id: int | None = None) -> dict:
         return {"osa": services.clean_records(data)}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except OperationalError as exc:
-        raise database_unavailable() from exc
+    except (OperationalError, SQLAlchemyTimeoutError, DatabaseError) as exc:
+        raise handle_db_error(exc, "sales_osa") from exc
     except Exception as exc:
         logger.exception("OSA query failed")
         raise HTTPException(status_code=500, detail="OSA query failed.") from exc
@@ -269,8 +281,8 @@ def etl_checkpoints(
 ) -> dict:
     try:
         return services.load_etl_checkpoints(limit=limit, offset=offset)
-    except OperationalError as exc:
-        raise database_unavailable() from exc
+    except (OperationalError, SQLAlchemyTimeoutError, DatabaseError) as exc:
+        raise handle_db_error(exc, "etl_checkpoints") from exc
     except Exception as exc:
         logger.exception("ETL checkpoint query failed")
         raise HTTPException(status_code=500, detail="Could not load ETL checkpoints.") from exc
@@ -317,8 +329,8 @@ def explorer_columns(table: str) -> dict[str, list[dict]]:
         return {"columns": services.clean_records(services.columns_for(table))}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except OperationalError as exc:
-        raise database_unavailable() from exc
+    except (OperationalError, SQLAlchemyTimeoutError, DatabaseError) as exc:
+        raise handle_db_error(exc, "explorer_columns") from exc
     except Exception as exc:
         logger.exception("Could not load explorer columns")
         raise HTTPException(status_code=500, detail="Could not load dataset columns.") from exc
@@ -366,8 +378,8 @@ def explorer(
         }
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=400, detail=f"Invalid explorer parameters: {exc}") from exc
-    except OperationalError as exc:
-        raise database_unavailable() from exc
+    except (OperationalError, SQLAlchemyTimeoutError, DatabaseError) as exc:
+        raise handle_db_error(exc, "explorer") from exc
     except Exception as exc:
         logger.exception("Explorer query failed")
         raise HTTPException(status_code=500, detail="Explorer query failed.") from exc
@@ -754,8 +766,15 @@ def admin_audit_logs(
 # ---------------------------------------------------------------------------
 
 @app.get("/")
-def index() -> FileResponse:
-    return FileResponse(FRONTEND_DIR / "index.html")
+@app.get("/explorer")
+@app.get("/pipeline")
+@app.get("/admin")
+@app.get("/admin/settings")
+def spa_pages() -> FileResponse:
+    return FileResponse(
+        FRONTEND_DIR / "index.html",
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
 
 
 @app.get("/login")
@@ -765,13 +784,10 @@ def login_redirect() -> RedirectResponse:
 
 @app.get("/admin/login")
 def admin_login_page() -> FileResponse:
-    return FileResponse(FRONTEND_DIR / "login.html")
-
-
-@app.get("/admin")
-@app.get("/admin/settings")
-def admin_settings_page() -> FileResponse:
-    return FileResponse(FRONTEND_DIR / "index.html")
+    return FileResponse(
+        FRONTEND_DIR / "login.html",
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
 
 
 app.mount("/frontend", StaticFiles(directory=FRONTEND_DIR), name="frontend")

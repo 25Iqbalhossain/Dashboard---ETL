@@ -1,4 +1,4 @@
-import { applyTheme, initTheme } from "/frontend/js/theme.js";
+import { applyTheme, initTheme } from "/frontend/js/theme.js?v=2.3";
 
 const $ = (id) => document.getElementById(id);
 
@@ -21,9 +21,19 @@ function clearError() {
   $("login-error").textContent = "";
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { credentials: "same-origin", ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function checkExistingSession() {
   try {
-    const res = await fetch("/api/auth/me", { credentials: "same-origin" });
+    const res = await fetchWithTimeout("/api/auth/me", {}, 8000);
     if (!res.ok) return;
     const data = await res.json();
     if (data.authenticated) {
@@ -53,12 +63,15 @@ async function handleLogin(event) {
   label.textContent = "Signing in…";
 
   try {
-    const response = await fetch("/api/auth/login", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, password }),
-    });
+    const response = await fetchWithTimeout(
+      "/api/auth/login",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      },
+      15000
+    );
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
       showError(body.detail || "Sign in failed. Please check your credentials.");
@@ -68,8 +81,12 @@ async function handleLogin(event) {
       applyTheme(body.settings.theme, { persist: true, notify: false });
     }
     window.location.replace(getSafeNextUrl());
-  } catch {
-    showError("Network error while contacting the server. Please try again.");
+  } catch (err) {
+    if (err.name === "AbortError") {
+      showError("Sign in request timed out. Please try again.");
+    } else {
+      showError("Network error while contacting the server. Please try again.");
+    }
   } finally {
     button.disabled = false;
     button.classList.remove("is-loading");

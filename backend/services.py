@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import decimal
 import logging
 import math
 import os
@@ -63,9 +64,17 @@ def get_engine():
     url = os.getenv("DATABASE_URL")
     if not url:
         raise RuntimeError("DATABASE_URL is not set. Copy .env.example to .env and fill it in.")
-    return create_engine(url, pool_pre_ping=True, pool_size=3, max_overflow=0,
-                         connect_args={"connect_timeout": 10,
-                                       "options": f"-c default_transaction_read_only=on -c statement_timeout={QUERY_TIMEOUT_MS}"})
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=4,
+        max_overflow=2,
+        pool_timeout=15,
+        connect_args={
+            "connect_timeout": 10,
+            "options": f"-c default_transaction_read_only=on -c statement_timeout={QUERY_TIMEOUT_MS}",
+        },
+    )
 
 
 def run_query(sql: str, params: dict[str, Any] | None = None) -> pd.DataFrame:
@@ -124,16 +133,44 @@ def clean_records(df: pd.DataFrame) -> list[dict[str, Any]]:
     out = df.copy()
     for col in out.columns:
         if pd.api.types.is_datetime64_any_dtype(out[col]):
-            out[col] = out[col].dt.strftime("%Y-%m-%d")
+            series = out[col]
+            non_null = series.dropna()
+            has_time = False
+            if not non_null.empty:
+                try:
+                    has_time = bool(
+                        (non_null.dt.hour != 0).any()
+                        or (non_null.dt.minute != 0).any()
+                        or (non_null.dt.second != 0).any()
+                    )
+                except Exception:
+                    has_time = False
+            fmt = "%Y-%m-%dT%H:%M:%S" if has_time else "%Y-%m-%d"
+            out[col] = series.dt.strftime(fmt)
     out = out.astype(object)
 
     def json_value(value: Any) -> Any:
-        if value is None or pd.isna(value):
+        if value is None:
             return None
-        if isinstance(value, (float, int)) and not math.isfinite(value):
-            return None
-        if isinstance(value, (dt.date, dt.datetime)):
+        if isinstance(value, (dict, list)):
+            return value
+        if isinstance(value, decimal.Decimal):
+            if not value.is_finite():
+                return None
+            return float(value)
+        if isinstance(value, uuid.UUID):
+            return str(value)
+        if isinstance(value, dt.datetime):
+            return value.isoformat(timespec="seconds")
+        if isinstance(value, (dt.date, dt.time)):
             return value.isoformat()
+        try:
+            if pd.isna(value):
+                return None
+        except (TypeError, ValueError):
+            return str(value)
+        if isinstance(value, (float, int)) and not isinstance(value, bool) and not math.isfinite(value):
+            return None
         if hasattr(value, "item"):
             return value.item()
         return value
@@ -209,7 +246,7 @@ def _sales_chunk(store_id: int | None, start_iso: str, end_iso: str) -> pd.DataF
     clause, store_params = store_filter(store_id)
     params = {"start": start, "end_excl": end + dt.timedelta(days=1), **store_params}
     df = run_query(
-        f"""SELECT sales_date::date AS sale_date,
+        f"""SELECT sales_date AS sale_date,
         COALESCE(category_name, 'UNKNOWN') AS department,
         COUNT(DISTINCT sku) AS products,
         COALESCE(SUM(total_qty_sold), 0) AS qty,
@@ -235,21 +272,30 @@ def load_sales(store_id: int | None, start: dt.date, end: dt.date) -> pd.DataFra
     )
 
 
+@lru_cache(maxsize=256)
+def _store_totals_chunk(start_iso: str, end_iso: str) -> pd.DataFrame:
+    chunk_start, chunk_end = parse_date(start_iso), parse_date(end_iso)
+    return run_query(
+        f"""SELECT store_id, MAX(store_name) AS store_name,
+            COALESCE(SUM(total_revenue), 0) AS amount,
+            COALESCE(SUM(total_qty_sold), 0) AS qty
+            FROM {safe_table(SALES_TABLE)}
+            WHERE sales_date >= :start AND sales_date < :end_excl
+            GROUP BY store_id""",
+        {"start": chunk_start, "end_excl": chunk_end + dt.timedelta(days=1)},
+    )
+
+
 def store_totals(start: dt.date, end: dt.date) -> pd.DataFrame:
     chunks = [
-        run_query(
-            f"""SELECT store_id, MAX(store_name) AS store_name,
-                SUM(total_revenue) AS amount, SUM(total_qty_sold) AS qty
-                FROM {safe_table(SALES_TABLE)}
-                WHERE sales_date >= :start AND sales_date < :end_excl
-                GROUP BY store_id""",
-            {"start": chunk_start, "end_excl": chunk_end + dt.timedelta(days=1)},
-        )
+        _store_totals_chunk(chunk_start.isoformat(), chunk_end.isoformat())
         for chunk_start, chunk_end in query_windows(start, end)
     ]
     out = concat_frames(chunks, ["store_id", "store_name", "amount", "qty"])
+    if out.empty:
+        return out
     return (
-        out.groupby(["store_id", "store_name"], as_index=False)[["amount", "qty"]]
+        out.groupby(["store_id", "store_name"], as_index=False, dropna=False)[["amount", "qty"]]
         .sum()
         .sort_values("amount", ascending=False)
     )
@@ -261,12 +307,12 @@ def _osa_chunk(store_id: int | None, start_iso: str, end_iso: str) -> pd.DataFra
     clause, store_params = store_filter(store_id)
     params = {"start": start, "end_excl": end + dt.timedelta(days=1), **store_params}
     return run_query(
-        f"""SELECT sales_date::date AS osa_date,
+        f"""SELECT sales_date AS osa_date,
         SUM(actual_units) AS actual_units, SUM(expected_units) AS expected_units,
         SUM(lost_units) AS lost_units, SUM(evaluated_hours) AS evaluated_hours
         FROM {safe_table(OSA_TABLE)}
         WHERE sales_date >= :start AND sales_date < :end_excl{clause}
-        GROUP BY sales_date::date""",
+        GROUP BY sales_date""",
         params,
     )
 
@@ -283,25 +329,39 @@ def clear_caches() -> None:
     load_stores.cache_clear()
     latest_date.cache_clear()
     _sales_chunk.cache_clear()
+    _store_totals_chunk.cache_clear()
     _osa_chunk.cache_clear()
+    _available_tables_cached.cache_clear()
+    _columns_for_cached.cache_clear()
+
+
+@lru_cache(maxsize=1)
+def _available_tables_cached() -> tuple[tuple[str, str], ...]:
+    catalog = run_query("SELECT schemaname, tablename FROM pg_catalog.pg_tables WHERE schemaname IN ('public','vrm')")
+    present = {f"{row.schemaname}.{row.tablename}" for row in catalog.itertuples()}
+    return tuple(
+        (label, table)
+        for label, table in EXPLORER_TABLES.items()
+        if table in present and table.lower() not in EXCLUDED_TABLES
+    )
 
 
 def available_tables() -> list[dict[str, str]]:
-    catalog = run_query("SELECT schemaname, tablename FROM pg_catalog.pg_tables WHERE schemaname IN ('public','vrm')")
-    present = {f"{row.schemaname}.{row.tablename}" for row in catalog.itertuples()}
-    return [
-        {"label": label, "table": table}
-        for label, table in EXPLORER_TABLES.items()
-        if table in present and table.lower() not in EXCLUDED_TABLES
-    ]
+    return [{"label": label, "table": table} for label, table in _available_tables_cached()]
 
 
-def columns_for(table: str) -> pd.DataFrame:
+@lru_cache(maxsize=64)
+def _columns_for_cached(table: str) -> tuple[tuple[str, str], ...]:
     schema, name = table.split(".", 1)
-    return run_query("""SELECT column_name, data_type
+    df = run_query("""SELECT column_name, data_type
         FROM information_schema.columns
         WHERE table_schema=:schema AND table_name=:name
         ORDER BY ordinal_position""", {"schema": schema, "name": name})
+    return tuple((str(r.column_name), str(r.data_type)) for r in df.itertuples())
+
+
+def columns_for(table: str) -> pd.DataFrame:
+    return pd.DataFrame(_columns_for_cached(table), columns=["column_name", "data_type"])
 
 
 def explorer_query(table: str, columns: list[str], date_col: str | None,
@@ -361,8 +421,27 @@ def explorer_query(table: str, columns: list[str], date_col: str | None,
     return count, rows
 
 
+def derive_checkpoint_status(row: dict[str, Any]) -> str | None:
+    """Derive ETL status strictly from existing checkpoint columns (never fabricates data)."""
+    for key in ("status", "sync_status", "run_status", "job_status", "pipeline_status", "state"):
+        if key in row and row[key] is not None and str(row[key]).strip():
+            return str(row[key]).strip().upper()
+    name = str(row.get("pipeline_name") or "").upper()
+    if not name:
+        return None
+    if "NO_NEW_DATA" in name or "NO DATA" in name:
+        return "NO_NEW_DATA"
+    if "FAILED" in name or "FAILURE" in name or "ERROR" in name:
+        return "FAILED"
+    if "RUNNING" in name or "IN_PROGRESS" in name:
+        return "RUNNING"
+    if "COMPLETED" in name or "COMPLETE" in name or "SUCCESS" in name:
+        return "COMPLETED"
+    return "CHECKPOINT"
+
+
 def load_etl_checkpoints(limit: int = 100, offset: int = 0) -> dict[str, Any]:
-    """Read ETL checkpoint rows from public.etl_checkpoint (read-only)."""
+    """Read ETL checkpoint rows from public.etl_checkpoint (read-only, single data query)."""
     table = "public.etl_checkpoint"
     present_tables = {entry["table"] for entry in available_tables()}
     if table not in present_tables:
@@ -374,27 +453,51 @@ def load_etl_checkpoints(limit: int = 100, offset: int = 0) -> dict[str, Any]:
             candidate
             for candidate in (
                 "updated_at", "completed_at", "last_run_at",
-                "started_at", "created_at", "checkpoint_date", "sales_date",
+                "started_at", "created_at", "last_processed_date",
+                "checkpoint_date", "sales_date",
             )
             if candidate in columns
         ),
         None,
     )
     table_sql = safe_table(table)
-    count = int(run_query(f"SELECT COUNT(*) AS n FROM {table_sql}").n.iloc[0])
     order_sql = f' ORDER BY "{order_col}" DESC NULLS LAST' if order_col else ""
     projection = ", ".join(f'"{col}"' for col in columns)
     safe_limit = max(1, min(limit, 500))
     safe_offset = max(0, offset)
-    rows = run_query(
-        f"SELECT {projection} FROM {table_sql}{order_sql} LIMIT :limit OFFSET :offset",
+    df = run_query(
+        f"SELECT {projection}, COUNT(*) OVER() AS __total_count FROM {table_sql}{order_sql} LIMIT :limit OFFSET :offset",
         {"limit": safe_limit, "offset": safe_offset},
     )
+    if df.empty:
+        return {"available": True, "count": 0, "columns": columns, "rows": []}
+    total_count = int(df["__total_count"].iloc[0])
+    df = df.drop(columns=["__total_count"])
+    records = clean_records(df)
+    has_status_col = any(
+        c.lower() in ("status", "sync_status", "run_status", "job_status", "pipeline_status", "state")
+        for c in columns
+    )
+    if not has_status_col:
+        enriched = []
+        for rec in records:
+            ordered: dict[str, Any] = {}
+            if "pipeline_name" in rec:
+                ordered["pipeline_name"] = rec["pipeline_name"]
+                ordered["status"] = derive_checkpoint_status(rec)
+            for k, v in rec.items():
+                if k != "pipeline_name":
+                    ordered[k] = v
+            if "status" not in ordered:
+                ordered["status"] = derive_checkpoint_status(rec)
+            enriched.append(ordered)
+        records = enriched
+        columns = list(records[0].keys()) if records else columns
     return {
         "available": True,
-        "count": count,
+        "count": total_count,
         "columns": columns,
-        "rows": clean_records(rows),
+        "rows": records,
     }
 
 
