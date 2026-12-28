@@ -238,6 +238,11 @@ class LiveServerIntegrationTests(unittest.TestCase):
             self.assertIn("/login?next=", r.headers.get("Location", ""))
         r_login_page = requests.get(f"{self.base_url}/login", timeout=5)
         self.assertEqual(r_login_page.status_code, 200)
+        logo = requests.get(
+            f"{self.base_url}/frontend/assets/dashboard-mark.svg", timeout=5
+        )
+        self.assertEqual(logo.status_code, 200)
+        self.assertIn("<svg", logo.text)
         old_login_url = requests.get(
             f"{self.base_url}/admin/login", timeout=5, allow_redirects=False
         )

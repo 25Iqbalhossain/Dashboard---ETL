@@ -260,10 +260,6 @@ a:hover {
   font-size: 12px;
 }
 
-.tabular {
-  font-variant-numeric: tabular-nums;
-}
-
 /* ==========================================================================
    App Shell (Sidebar + Main Area, single intentional scroll)
    ========================================================================== */
@@ -326,16 +322,41 @@ a:hover {
 }
 
 .brand-mark {
-  width: 30px;
-  height: 30px;
-  border-radius: 7px;
-  background: var(--brand);
-  color: #FFFFFF;
-  display: grid;
-  place-items: center;
-  font-weight: 700;
-  font-size: 14px;
+  display: block;
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
   flex-shrink: 0;
+}
+
+.auth-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.auth-brand:hover {
+  text-decoration: none;
+}
+
+.auth-brand-copy strong,
+.auth-brand-copy small {
+  display: block;
+}
+
+.auth-brand-copy strong {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.auth-brand-copy small {
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 11px;
 }
 
 .brand-copy {
@@ -1016,12 +1037,6 @@ a:hover {
 .skeleton-line {
   height: 14px;
   width: 48%;
-}
-
-.skeleton-chart {
-  height: 100%;
-  width: 100%;
-  border-radius: var(--radius-md);
 }
 
 @keyframes skeleton-shimmer {
