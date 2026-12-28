@@ -235,9 +235,14 @@ class LiveServerIntegrationTests(unittest.TestCase):
         for path in ("/", "/explorer", "/pipeline", "/admin/settings"):
             r = requests.get(f"{self.base_url}{path}", timeout=5, allow_redirects=False)
             self.assertEqual(r.status_code, 302, path)
-            self.assertIn("/admin/login?next=", r.headers.get("Location", ""))
-        r_login_page = requests.get(f"{self.base_url}/admin/login", timeout=5)
+            self.assertIn("/login?next=", r.headers.get("Location", ""))
+        r_login_page = requests.get(f"{self.base_url}/login", timeout=5)
         self.assertEqual(r_login_page.status_code, 200)
+        old_login_url = requests.get(
+            f"{self.base_url}/admin/login", timeout=5, allow_redirects=False
+        )
+        self.assertEqual(old_login_url.status_code, 302)
+        self.assertEqual(old_login_url.headers.get("Location"), "/login")
         for r in (r_login_page,):
             self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
             self.assertEqual(r.headers.get("X-Frame-Options"), "DENY")

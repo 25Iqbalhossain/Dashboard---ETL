@@ -8,7 +8,9 @@ function getSafeNextUrl() {
     raw.startsWith("/") &&
     !raw.startsWith("//") &&
     !raw.startsWith("/\\") &&
-    !raw.startsWith("/admin/login")
+    !raw.startsWith("/admin/login") &&
+    raw !== "/login" &&
+    !raw.startsWith("/login?")
   ) {
     return raw;
   }

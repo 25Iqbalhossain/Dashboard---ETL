@@ -79,7 +79,7 @@ def cmd_create_admin(_args: argparse.Namespace) -> int:
 
     print(f"Success: Initial admin account '{admin['username']}' created.")
     print(f"Database: {path}")
-    print("Login URL: /admin/login")
+    print("Login URL: /login")
     return 0
 
 

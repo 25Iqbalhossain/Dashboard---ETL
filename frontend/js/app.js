@@ -1179,10 +1179,10 @@ function updateAuthUI() {
     avatar.textContent = display.trim().charAt(0).toUpperCase() || "A";
   } else {
     label.textContent = "Admin Login";
-    pill.href = "/admin/login";
+    pill.href = "/login";
     accountName.textContent = "Admin Login";
     accountSub.textContent = "Not signed in";
-    accountLink.href = "/admin/login";
+    accountLink.href = "/login";
     avatar.textContent = "A";
   }
   $("settings-logout-btn").classList.toggle("hidden", !signedIn);
@@ -1264,7 +1264,7 @@ async function loadAdminStatus() {
       <div class="info-item"><span>Runtime / Cookie Mode</span><strong>Python ${escapeHtml(app.python_version || "—")} • Secure: ${escapeHtml(app.cookie_secure_mode || "auto")}</strong></div>`;
   } catch (error) {
     if (error.status === 401) {
-      window.location.replace("/admin/login?next=/admin/settings");
+      window.location.replace("/login?next=/admin/settings");
       return;
     }
     $("system-status-grid").innerHTML = `<div class="alert error"><span>${escapeHtml(error.message)}</span></div>`;
@@ -1438,7 +1438,7 @@ async function navigateTo(viewName, { pushHistory = true } = {}) {
   if (!state.auth.authenticated) {
     await fetchAuthState();
     if (!state.auth.authenticated) {
-      window.location.replace(`/admin/login?next=${encodeURIComponent(route.path)}`);
+      window.location.replace(`/login?next=${encodeURIComponent(route.path)}`);
       return;
     }
   }
@@ -1465,7 +1465,7 @@ async function navigateTo(viewName, { pushHistory = true } = {}) {
   if (target === "settings") {
     await fetchAuthState();
     if (!state.auth.authenticated) {
-      window.location.replace("/admin/login?next=/admin/settings");
+      window.location.replace("/login?next=/admin/settings");
       return;
     }
     await loadAdminSettingsData();

@@ -796,7 +796,7 @@ def spa_pages(request: Request):
         if request.url.query:
             next_path += f"?{request.url.query}"
         return RedirectResponse(
-            url=f"/admin/login?next={quote(next_path, safe='')}",
+            url=f"/login?next={quote(next_path, safe='')}",
             status_code=302,
         )
     return FileResponse(
@@ -806,16 +806,16 @@ def spa_pages(request: Request):
 
 
 @app.get("/login")
-def login_redirect() -> RedirectResponse:
-    return RedirectResponse(url="/admin/login", status_code=302)
-
-
-@app.get("/admin/login")
-def admin_login_page() -> FileResponse:
+def login_page() -> FileResponse:
     return FileResponse(
         FRONTEND_DIR / "login.html",
         headers={"Cache-Control": "no-cache, must-revalidate"},
     )
+
+
+@app.get("/admin/login")
+def admin_login_redirect() -> RedirectResponse:
+    return RedirectResponse(url="/login", status_code=302)
 
 
 app.mount("/frontend", StaticFiles(directory=FRONTEND_DIR), name="frontend")
