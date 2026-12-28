@@ -1435,6 +1435,14 @@ async function navigateTo(viewName, { pushHistory = true } = {}) {
   const target = viewName in ROUTES ? viewName : "dashboard";
   const route = ROUTES[target];
 
+  if (!state.auth.authenticated) {
+    await fetchAuthState();
+    if (!state.auth.authenticated) {
+      window.location.replace(`/admin/login?next=${encodeURIComponent(route.path)}`);
+      return;
+    }
+  }
+
   // Immediately reflect active nav & view BEFORE any async call
   state.activeView = target;
   $("topbar-title").textContent = route.title;

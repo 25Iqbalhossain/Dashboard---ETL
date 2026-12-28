@@ -232,9 +232,13 @@ class LiveServerIntegrationTests(unittest.TestCase):
         _TEST_TMPDIR.cleanup()
 
     def test_01_pages_and_security_headers(self) -> None:
-        for path in ("/", "/explorer", "/pipeline", "/admin/login", "/admin/settings"):
-            r = requests.get(f"{self.base_url}{path}", timeout=5)
-            self.assertEqual(r.status_code, 200, path)
+        for path in ("/", "/explorer", "/pipeline", "/admin/settings"):
+            r = requests.get(f"{self.base_url}{path}", timeout=5, allow_redirects=False)
+            self.assertEqual(r.status_code, 302, path)
+            self.assertIn("/admin/login?next=", r.headers.get("Location", ""))
+        r_login_page = requests.get(f"{self.base_url}/admin/login", timeout=5)
+        self.assertEqual(r_login_page.status_code, 200)
+        for r in (r_login_page,):
             self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
             self.assertEqual(r.headers.get("X-Frame-Options"), "DENY")
             self.assertIn("default-src 'self'", r.headers.get("Content-Security-Policy", ""))
@@ -244,6 +248,15 @@ class LiveServerIntegrationTests(unittest.TestCase):
 
     def test_02_protected_routes_reject_unauthenticated(self) -> None:
         for method, path in (
+            ("GET", "/api/stores"),
+            ("GET", "/api/sales/latest?store_id=-1"),
+            ("GET", "/api/sales/summary?start=2026-12-01&end=2026-12-07"),
+            ("GET", "/api/sales/osa?start=2026-12-01&end=2026-12-07"),
+            ("GET", "/api/etl/checkpoints"),
+            ("GET", "/api/explorer/datasets"),
+            ("GET", "/api/explorer/columns?table=public.etl_checkpoint"),
+            ("GET", "/api/explorer?table=public.etl_checkpoint"),
+            ("POST", "/api/refresh"),
             ("GET", "/api/admin/status"),
             ("GET", "/api/admin/settings"),
             ("GET", "/api/admin/sessions"),
@@ -253,13 +266,28 @@ class LiveServerIntegrationTests(unittest.TestCase):
             r = requests.request(method, f"{self.base_url}{path}", timeout=5)
             self.assertEqual(r.status_code, 401, path)
             self.assertIn("no-store", r.headers.get("Cache-Control", ""))
+        upload = requests.post(
+            f"{self.base_url}/api/upload-csv",
+            files={"file": ("private.csv", b"private", "text/csv")},
+            timeout=5,
+        )
+        self.assertEqual(upload.status_code, 401)
 
     def test_03_csv_dashboard_flow(self) -> None:
+        session = requests.Session()
+        login = session.post(
+            f"{self.base_url}/api/auth/login",
+            json={"username": "testadmin", "password": "Init!Admin#Password1"},
+            timeout=5,
+        )
+        self.assertEqual(login.status_code, 200)
+        csrf = login.json()["csrf_token"]
         csv_path = ROOT_DIR / "sample_sales.csv"
         with csv_path.open("rb") as fh:
-            r = requests.post(
+            r = session.post(
                 f"{self.base_url}/api/upload-csv",
                 files={"file": ("sample_sales.csv", fh, "text/csv")},
+                headers={config.CSRF_HEADER_NAME: csrf},
                 timeout=5,
             )
         self.assertEqual(r.status_code, 200)
@@ -267,7 +295,7 @@ class LiveServerIntegrationTests(unittest.TestCase):
         latest = r.json()["latest_date"]
         self.assertTrue(latest)
 
-        r_summary = requests.get(
+        r_summary = session.get(
             f"{self.base_url}/api/sales/summary",
             params={"start": "2026-11-01", "end": latest, "upload_id": upload_id},
             timeout=5,
@@ -314,6 +342,10 @@ class LiveServerIntegrationTests(unittest.TestCase):
         r_me = s.get(f"{self.base_url}/api/auth/me", timeout=5)
         self.assertEqual(r_me.status_code, 200)
         self.assertTrue(r_me.json()["authenticated"])
+        for path in ("/", "/explorer", "/pipeline", "/admin/settings"):
+            page = s.get(f"{self.base_url}{path}", timeout=5)
+            self.assertEqual(page.status_code, 200, path)
+            self.assertIn("app.js", page.text)
 
         # CSRF required on mutating admin endpoints
         r_no_csrf = s.put(

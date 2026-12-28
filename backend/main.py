@@ -120,7 +120,7 @@ async def security_headers_middleware(request: Request, call_next):
         "base-uri 'self'; "
         "form-action 'self';",
     )
-    if request.url.path.startswith(("/api/auth/", "/api/admin/")):
+    if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
     return response
@@ -177,7 +177,7 @@ def health() -> dict[str, str]:
 
 
 @app.get("/api/stores")
-def stores() -> dict[str, list[dict]]:
+def stores(_session: auth.SessionContext = Depends(auth.require_admin)) -> dict[str, list[dict]]:
     try:
         return {"stores": services.clean_records(services.load_stores())}
     except Exception as exc:
@@ -186,7 +186,11 @@ def stores() -> dict[str, list[dict]]:
 
 
 @app.get("/api/sales/latest")
-def sales_latest(store_id: int | None = None, upload_id: str | None = None) -> dict[str, str | None]:
+def sales_latest(
+    store_id: int | None = None,
+    upload_id: str | None = None,
+    _session: auth.SessionContext = Depends(auth.require_admin),
+) -> dict[str, str | None]:
     try:
         if upload_id:
             data = services.get_csv(upload_id)
@@ -207,6 +211,7 @@ def sales_summary(
     end: str,
     store_id: int | None = None,
     upload_id: str | None = None,
+    _session: auth.SessionContext = Depends(auth.require_admin),
 ) -> dict:
     try:
         start_date, end_date = parse_date_range(start, end)
@@ -244,7 +249,12 @@ def sales_summary(
 
 
 @app.get("/api/sales/osa")
-def sales_osa(start: str, end: str, store_id: int | None = None) -> dict:
+def sales_osa(
+    start: str,
+    end: str,
+    store_id: int | None = None,
+    _session: auth.SessionContext = Depends(auth.require_admin),
+) -> dict:
     try:
         start_date, end_date = parse_date_range(start, end)
         data = services.osa_data(normalize_store_id(store_id), start_date, end_date)
@@ -278,6 +288,7 @@ def sales_osa(start: str, end: str, store_id: int | None = None) -> dict:
 def etl_checkpoints(
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    _session: auth.SessionContext = Depends(auth.require_admin),
 ) -> dict:
     try:
         return services.load_etl_checkpoints(limit=limit, offset=offset)
@@ -289,7 +300,10 @@ def etl_checkpoints(
 
 
 @app.post("/api/upload-csv")
-async def upload_csv(file: UploadFile = File(...)) -> dict:
+async def upload_csv(
+    file: UploadFile = File(...),
+    _session: auth.SessionContext = Depends(auth.require_admin_csrf),
+) -> dict:
     try:
         content = await file.read()
         if len(content) > 20 * 1024 * 1024:
@@ -308,13 +322,13 @@ async def upload_csv(file: UploadFile = File(...)) -> dict:
 
 
 @app.post("/api/refresh")
-def refresh() -> dict[str, str]:
+def refresh(_session: auth.SessionContext = Depends(auth.require_admin_csrf)) -> dict[str, str]:
     services.clear_caches()
     return {"status": "refreshed"}
 
 
 @app.get("/api/explorer/datasets")
-def explorer_datasets() -> dict[str, list[dict]]:
+def explorer_datasets(_session: auth.SessionContext = Depends(auth.require_admin)) -> dict[str, list[dict]]:
     try:
         return {"datasets": services.available_tables()}
     except Exception as exc:
@@ -323,7 +337,10 @@ def explorer_datasets() -> dict[str, list[dict]]:
 
 
 @app.get("/api/explorer/columns")
-def explorer_columns(table: str) -> dict[str, list[dict]]:
+def explorer_columns(
+    table: str,
+    _session: auth.SessionContext = Depends(auth.require_admin),
+) -> dict[str, list[dict]]:
     try:
         services.safe_table(table)
         return {"columns": services.clean_records(services.columns_for(table))}
@@ -349,6 +366,7 @@ def explorer(
     search: str = "",
     limit: int = Query(1000, ge=1, le=10000),
     offset: int = Query(0, ge=0),
+    _session: auth.SessionContext = Depends(auth.require_admin),
 ) -> dict:
     try:
         store_values = [int(value) for value in stores.split(",") if value.strip()]
@@ -770,7 +788,17 @@ def admin_audit_logs(
 @app.get("/pipeline")
 @app.get("/admin")
 @app.get("/admin/settings")
-def spa_pages() -> FileResponse:
+def spa_pages(request: Request):
+    if auth.get_optional_session(request) is None:
+        from urllib.parse import quote
+
+        next_path = request.url.path
+        if request.url.query:
+            next_path += f"?{request.url.query}"
+        return RedirectResponse(
+            url=f"/admin/login?next={quote(next_path, safe='')}",
+            status_code=302,
+        )
     return FileResponse(
         FRONTEND_DIR / "index.html",
         headers={"Cache-Control": "no-cache, must-revalidate"},

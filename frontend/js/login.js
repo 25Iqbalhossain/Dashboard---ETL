@@ -4,7 +4,12 @@ const $ = (id) => document.getElementById(id);
 
 function getSafeNextUrl() {
   const raw = new URLSearchParams(window.location.search).get("next") || "/admin/settings";
-  if (raw.startsWith("/") && !raw.startsWith("//") && !raw.startsWith("/\\")) {
+  if (
+    raw.startsWith("/") &&
+    !raw.startsWith("//") &&
+    !raw.startsWith("/\\") &&
+    !raw.startsWith("/admin/login")
+  ) {
     return raw;
   }
   return "/admin/settings";
@@ -79,6 +84,12 @@ async function handleLogin(event) {
     }
     if (body.settings?.theme) {
       applyTheme(body.settings.theme, { persist: true, notify: false });
+    }
+    const sessionCheck = await fetchWithTimeout("/api/auth/me", {}, 8000);
+    const session = sessionCheck.ok ? await sessionCheck.json().catch(() => ({})) : {};
+    if (!session.authenticated) {
+      showError("Sign-in was accepted, but the session could not be established. Check the server cookie settings and try again.");
+      return;
     }
     window.location.replace(getSafeNextUrl());
   } catch (err) {
